@@ -27,3 +27,10 @@ export function edgeScrollSpeed(y:number, viewportHeight:number, direction:-1|0|
   if (direction === 1 && y > viewportHeight-edge && y <= viewportHeight) return Math.ceil(maxSpeed*(y-viewportHeight+edge)/edge);
   return 0;
 }
+
+/** Continuous movement with a consistent gutter, rather than half-row jumps. */
+export function moveRect(start:PanelRect, neighbours:PanelRect[], dx:number, dy:number, gap=16, threshold=10):PanelRect {
+  const x=nearby(start.x+dx,neighbours.flatMap(item=>[item.x,item.x+item.width+gap,item.x-start.width-gap,item.x+item.width-start.width]),threshold);
+  const y=nearby(start.y+dy,neighbours.flatMap(item=>[item.y,item.y+item.height+gap,item.y-start.height-gap,item.y+item.height-start.height]),threshold);
+  return {...start,x,y};
+}

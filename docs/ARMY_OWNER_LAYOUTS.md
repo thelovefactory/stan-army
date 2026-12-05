@@ -13,6 +13,7 @@ Owner controls:
 - **Army style** retains the existing themes, room settings, fonts and per-panel appearance editor.
 - **Edit layout** reveals title-bar drag handles, resize corners, spatial commands and exact sizing/position fields.
 - Changes remain a draft until **Save layout**. **Cancel layout** restores the previously saved arrangement.
+- **Layout tools → Tidy gaps** closes existing vertical gaps without changing module sizes or columns. It previews as a draft until Save.
 - Hiding a module during layout editing excludes it from the saved Army layout. The editing dock allows it to be restored before saving.
 - Source links and music settings are available only in the owner view.
 
@@ -44,3 +45,5 @@ This change does not add custom CSS, real accounts, a module catalogue, billing 
 ## Validation
 
 Unit coverage checks owner-only draft saves, preservation of appearance/music, member-view immutability and owner-hidden module behaviour. Browser checks cover Save/Cancel, no draft writes, member/visitor controls, personal collapse/expand/restore, iframe continuity, clean view, role changes, legacy import, owner-hidden modules, refresh persistence and owner/member widths from 320–1440px. Provider playback uses an explicitly labelled fixture for interaction tests; actual playback is not certified by these checks.
+
+Direct dragging and resizing keep other panels stationary. Free placements use edge snapping; occupied drops require an explicit swap or another free location. Only deliberate row moves, Tidy gaps and temporary focused views reorganise surrounding panels.

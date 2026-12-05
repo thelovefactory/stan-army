@@ -11,10 +11,10 @@ import { DesktopChat, DesktopComposer, DesktopDiscussions, DesktopPost } from ".
 import { StanStarIcon } from "./stan-icons";
 import {
   DESKTOP_COLUMNS, DESKTOP_GAP, DESKTOP_ROW, DESKTOP_VERTICAL_STEP, DESKTOP_HORIZONTAL_STEP, MIN_PANEL_WIDTH, MIN_PANEL_HEIGHT, MAX_PANEL_HEIGHT, OWNER_DESKTOP_KEY, PANEL_IDS, PERSONAL_DESKTOP_KEY,
-  canMovePanelRow, movePanelRow, movePanel, packDesktop, parseDesktop, parseOwnerDesktop, placePanel, resizePanel, setPanelMinimized, swapPanelSlots,
+  canMovePanelRow, movePanelRow, movePanel, packDesktop, parseDesktop, parseOwnerDesktop, resizePanel, setPanelMinimized, swapPanelSlots, tryPlacePanel, resizePanelInPlace, tidyDesktop,
 } from "@/lib/army-desktop";
-import type { DesktopLayout, OwnerDesktop, PanelId } from "@/lib/army-desktop";
-import { edgeScrollSpeed, resizeRect } from "@/lib/army-grid-geometry";
+import type { DesktopLayout, OwnerDesktop, PanelId, Placement } from "@/lib/army-desktop";
+import { edgeScrollSpeed, resizeRect, moveRect } from "@/lib/army-grid-geometry";
 import { armyViewingLayout, canDesignArmy, saveArmyLayout } from "@/lib/army-layout-access";
 import type { ArmyViewRole } from "@/lib/army-layout-access";
 import { StanCam } from "./stan-cam";
@@ -49,6 +49,7 @@ type Gesture = {
   pointer: {x:number; y:number; altKey:boolean};
   moved: boolean;
   verticalIntent: -1 | 0 | 1;
+  previewKey?:string;
 };
 
 export function ArmyDesktopPlayground() {
@@ -87,7 +88,7 @@ export function ArmyDesktopPlayground() {
   const [active, setActive] = useState<PanelId>("chat");
   const [focused, setFocused] = useState<PanelId | null>(null);
   const [notice, setNotice] = useState("");
-  const [preview, setPreview] = useState<{ id: PanelId; kind: "move" | "resize" | "resize-left"; layout: DesktopLayout } | null>(null);
+  const [preview, setPreview] = useState<{ id: PanelId; kind: "move" | "resize" | "resize-left"; layout: DesktopLayout; placement:Placement; target?:PanelId; blocked?:boolean; constrained?:boolean } | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const edgeScrollFrame = useRef<number | null>(null);
   const draft = useRef<DesktopLayout | null>(null);
@@ -95,9 +96,9 @@ export function ArmyDesktopPlayground() {
   const dockRefs = useRef<Partial<Record<PanelId, HTMLButtonElement | null>>>({});
   const frames = useRef<Partial<Record<PanelId, HTMLElement | null>>>({});
   const visibleFocus=focused && !layout.minimized.includes(focused) ? focused : null;
-  const displayLayout = preview?.layout ?? (visibleFocus ? resizePanel(layout, visibleFocus, { width: 12, height: Math.max(6, layout.sizes[visibleFocus].height) }) : layout);
+  const displayLayout = (preview?.kind !== "move" ? preview?.layout : null) ?? (visibleFocus ? resizePanel(layout, visibleFocus, { width: 12, height: Math.max(6, layout.sizes[visibleFocus].height) }) : layout);
   const placements = packDesktop(displayLayout);
-  const ghost = preview ? placements.find((item) => item.id === preview.id) : undefined;
+  const ghost = preview ? preview.target ? placements.find(item=>item.id===preview.target) : preview.placement : undefined;
   // Keep DOM nodes stable throughout gestures: moving DOM nodes can lose pointer capture.
   const ordered = desktop ? PANEL_IDS : layout.order;
   const join = () => { if (!joined) demo.toggle("army-nova"); };
@@ -174,9 +175,14 @@ export function ArmyDesktopPlayground() {
   }
   function resize(id: PanelId, width: number, height = displayLayout.sizes[id].height) {
     if (!layoutEditing) return;
-    const next = resizePanel(displayLayout, id, { width, height });
+    const next = resizePanelInPlace(displayLayout, id, { width, height });
     setFocused(null);
-    save(next, `${names[id]}: ${next.sizes[id].width} columns wide, ${next.sizes[id].height} rows high. Neighbours made room.`);
+    save(next, `${names[id]}: ${next.sizes[id].width} columns wide, ${next.sizes[id].height} rows high. Save layout to keep your changes.`);
+  }
+  function positionPanel(id:PanelId,x:number,y:number) {
+    if(!layoutEditing) return;
+    const next=tryPlacePanel(displayLayout,id,{x,y});
+    if(next) {setFocused(null);save(next,`${names[id]} moved.`);} else setNotice("That space is occupied. Choose a gap or swap panels.");
   }
   function move(id: PanelId, index: number) {
     if (!layoutEditing) return;
@@ -203,6 +209,7 @@ export function ArmyDesktopPlayground() {
     gesture.current = null; draft.current = null; setPreview(null); setInteracting(false);
     if (current?.handle.hasPointerCapture(current.pointerId)) current.handle.releasePointerCapture(current.pointerId);
     const scrollY = window.scrollY;
+    if(commit && current?.moved && current.kind === "move" && !next) setNotice("That space is occupied. Choose a gap, or drop on a panel to swap.");
     if (commit && current && next) { setFocused(null); save(next, `${names[current.id]} ${current.kind === "move" ? "moved" : "resized"}. Save layout to keep your changes.`); requestAnimationFrame(() => window.scrollTo({top:scrollY,behavior:"instant"})); }
   }
   useEffect(() => {
@@ -276,31 +283,35 @@ export function ArmyDesktopPlayground() {
     if (Math.abs(pointerDy)>=.5) current.verticalIntent = pointerDy<0 ? -1 : 1;
     current.pointer = {x:clientX,y:clientY,altKey};
     const dx = clientX - current.startX, dy = clientY + window.scrollY - current.startY;
-    if (Math.abs(dx) + Math.abs(dy) < 6) { current.moved = false; draft.current = null; setPreview(null); return; }
+    if (Math.abs(dx) + Math.abs(dy) < 6) { current.moved = false; current.previewKey=undefined; draft.current = null; setPreview(null); return; }
     current.moved = true;
-    let next: DesktopLayout;
+    const origin=packDesktop(current.base).find(item=>item.id===current.id)!;
+    const others=Object.entries(current.slots).filter(([id])=>id!==current.id).map(([,rect])=>rect);
+    let next:DesktopLayout|null, placement:Placement, target:PanelId|undefined, constrained=false;
     if (current.kind !== "move") {
-      const box = resizeRect(current.slots[current.id],Object.entries(current.slots).filter(([id])=>id!==current.id).map(([,rect])=>rect),dx,dy,current.kind === "resize-left",DESKTOP_GAP);
-      next = resizePanel(current.base,current.id,{width:(box.width+DESKTOP_GAP)/current.stepX,height:(box.height+DESKTOP_GAP)/(DESKTOP_ROW+DESKTOP_GAP)},current.kind === "resize-left");
+      const box=resizeRect(current.slots[current.id],others,dx,dy,current.kind === "resize-left",DESKTOP_GAP);
+      const wanted={width:(box.width+DESKTOP_GAP)/current.stepX,height:(box.height+DESKTOP_GAP)/(DESKTOP_ROW+DESKTOP_GAP)};
+      next=resizePanelInPlace(current.base,current.id,wanted,current.kind === "resize-left");
+      placement=packDesktop(next).find(item=>item.id===current.id)!;
+      constrained=Math.abs(placement.width-wanted.width)*current.stepX>1 || Math.abs(placement.height-wanted.height)*(DESKTOP_ROW+DESKTOP_GAP)>1;
     } else {
-      const x = clientX, y = clientY + window.scrollY;
-      const hit = current.base.order.find((id) => {
-        const rect = current.slots[id];
-        if (id === current.id || !rect || x < rect.x || x > rect.x+rect.width || y < rect.y || y > rect.y+rect.height) return false;
-        const onHeader = y <= rect.y+rect.titleHeight;
-        const inCentre = x >= rect.x+rect.width*.18 && x <= rect.x+rect.width*.82 && y <= rect.y+rect.height*.82;
-        return altKey || onHeader || inCentre;
+      const x=clientX,y=clientY+window.scrollY;
+      target=current.base.order.find(id=>{
+        const rect=current.slots[id];
+        if(id===current.id || !rect || x<rect.x || x>rect.x+rect.width || y<rect.y || y>rect.y+rect.height) return false;
+        return altKey || y<=rect.y+rect.titleHeight || x>=rect.x+rect.width*.2 && x<=rect.x+rect.width*.8 && y<=rect.y+rect.height*.8;
       });
-      const origin = packDesktop(current.base).find((item) => item.id === current.id)!;
-      const position = {
-        x: origin.x + Math.round(dx / (current.stepX * DESKTOP_HORIZONTAL_STEP)) * DESKTOP_HORIZONTAL_STEP,
-        y: origin.y + Math.round(dy / ((DESKTOP_ROW + DESKTOP_GAP) * DESKTOP_VERTICAL_STEP)) * DESKTOP_VERTICAL_STEP,
-      };
-      next = hit ? swapPanelSlots(current.base, current.id, hit) : placePanel(current.base, current.id, position);
+      const box=moveRect(current.slots[current.id],others,dx,dy,DESKTOP_GAP);
+      const position={x:Math.min(DESKTOP_COLUMNS-origin.width,Math.max(0,origin.x+(box.x-current.slots[current.id].x)/current.stepX)),y:Math.max(0,origin.y+(box.y-current.slots[current.id].y)/(DESKTOP_ROW+DESKTOP_GAP))};
+      placement={...origin,...position};
+      next=target ? swapPanelSlots(current.base,current.id,target) : tryPlacePanel(current.base,current.id,position);
     }
-    if (draft.current && JSON.stringify(draft.current) === JSON.stringify(next)) return;
-    draft.current = next; setPreview({ id: current.id, kind: current.kind, layout: next });
+    const key=JSON.stringify({placement,target,constrained,blocked:next===null});
+    if(current.previewKey===key) return;
+    current.previewKey=key; draft.current=next;
+    setPreview({id:current.id,kind:current.kind,layout:next ?? current.base,placement,target,blocked:next===null,constrained});
   }
+
   function keys(event: KeyboardEvent<HTMLButtonElement>, id: PanelId, resizing = false, fromLeft = false) {
     if (!layoutEditing) return;
     if (event.key === "Escape") { finish(false); return; }
@@ -310,13 +321,14 @@ export function ArmyDesktopPlayground() {
     if (resizing || event.shiftKey) {
       if (!desktop) { setNotice("Window sizes fit this view. Restore the desktop on a larger screen to resize."); return; }
       const size = displayLayout.sizes[id];
-      const next = resizePanel(displayLayout, id, { width: size.width + (/Left|Right/.test(event.key) ? direction * DESKTOP_HORIZONTAL_STEP * (fromLeft ? -1 : 1) : 0), height: size.height + (/Up|Down/.test(event.key) ? direction * DESKTOP_VERTICAL_STEP : 0) }, fromLeft);
+      const next = resizePanelInPlace(displayLayout, id, { width: size.width + (/Left|Right/.test(event.key) ? direction * DESKTOP_HORIZONTAL_STEP * (fromLeft ? -1 : 1) : 0), height: size.height + (/Up|Down/.test(event.key) ? direction * DESKTOP_VERTICAL_STEP : 0) }, fromLeft);
       setFocused(null);
       save(next, `${names[id]} resized. Save layout to keep your changes.`);
     } else if (desktop) {
       setFocused(null);
       const slot = packDesktop(displayLayout).find((item) => item.id === id)!;
-      save(placePanel(displayLayout, id, { x: slot.x + (/Left|Right/.test(event.key) ? direction * DESKTOP_HORIZONTAL_STEP : 0), y: slot.y + (/Up|Down/.test(event.key) ? direction * DESKTOP_VERTICAL_STEP : 0) }), `${names[id]} moved.`);
+      const next=tryPlacePanel(displayLayout,id,{x:slot.x+(/Left|Right/.test(event.key) ? direction*DESKTOP_HORIZONTAL_STEP : 0),y:slot.y+(/Up|Down/.test(event.key) ? direction*DESKTOP_VERTICAL_STEP : 0)});
+      if(next) save(next,`${names[id]} moved.`); else setNotice("That space is occupied. Move into a gap or swap panels.");
     } else if (/Up|Down/.test(event.key)) moveRow(id,direction as -1 | 1);
   }
 
@@ -346,6 +358,7 @@ export function ArmyDesktopPlayground() {
           <button className={s.styleTrigger} onClick={cancelLayout}>Cancel layout</button>
           <button className={`${s.styleTrigger} ${s.saveLayout}`} onClick={commitLayout}><Check size={14} />Save layout</button>
           <details className={`${s.ownerSettings} ${s.layoutSettings}`}><summary>Layout tools<ChevronDown size={12} aria-hidden="true" /></summary><div>
+            <button onClick={()=>{setFocused(null);save(tidyDesktop(layout),"Vertical gaps closed. Save layout to keep your changes.");}}><ArrowUp size={16} />Tidy gaps</button>
             <button className={s.resetStyle} onClick={reset}><RotateCcw size={16} />Reset changes</button>
             {personalRaw && <button onClick={()=>{setLayoutDraft(parseDesktop(personalRaw,committedOwner.layout));setNotice("Previous arrangement imported as a draft. Save to use it for the Army.");}}>Use previous arrangement</button>}
           </div></details>
@@ -361,19 +374,19 @@ export function ArmyDesktopPlayground() {
       </header>
 
       <p className={warning ? s.status : "sr-only"} role="status" aria-live="polite">{notice}</p>
-      <p id="desktop-key-help" hidden={!layoutEditing} className="sr-only">Drag a window anywhere on the grid. Neighbours keep their sizes and move down if needed. Drop onto another window’s title bar or centre to exchange spaces. Drop in an empty gap to place it there. Arrow keys on a title move it across the grid. Shift plus arrows resizes it. Arrow keys on the corner resize. Escape cancels dragging. Sizing also has a menu. Mobile uses stacked windows.</p>
+      <p id="desktop-key-help" hidden={!layoutEditing} className="sr-only">Drag into free space. Nearby edges snap to a 16 pixel gutter. Neighbours stay in place; occupied drops are marked. Drop onto another window’s title bar or centre to exchange spaces. Drop in an empty gap to place it there. Arrow keys on a title move it across the grid. Shift plus arrows resizes it. Arrow keys on the corner resize. Escape cancels dragging. Sizing also has a menu. Mobile uses stacked windows.</p>
       {focused && <button className={s.focusReturn} onClick={() => setFocused(null)}><ArrowLeft size={16} />Back to Army view</button>}
 
-      <div ref={grid} className={`${s.grid} ${preview ? s.gridActive : ""}`} style={{"--grid-height":`${Math.max(placements.length ? 0 : 200,...placements.map((item)=>(item.y+item.height)*(DESKTOP_ROW+DESKTOP_GAP)-DESKTOP_GAP))}px`,...(interacting ? {minHeight:gridMinHeight} : {})} as CSSProperties} data-window-grid>
+      <div ref={grid} className={`${s.grid} ${preview ? s.gridActive : ""}`} style={{"--grid-height":`${Math.max(placements.length ? 0 : 200,...placements.map((item)=>(item.y+item.height)*(DESKTOP_ROW+DESKTOP_GAP)-DESKTOP_GAP),preview ? (preview.placement.y+preview.placement.height)*(DESKTOP_ROW+DESKTOP_GAP)-DESKTOP_GAP : 0)}px`,...(interacting ? {minHeight:gridMinHeight} : {})} as CSSProperties} data-window-grid>
         {ordered.map((id) => {
           const placement = placements.find((item) => item.id === id);
           const hidden = layout.minimized.includes(id);
           const Icon = icons[id];
           const size = displayLayout.sizes[id];
-          const visiblePlacement = placement;
+          const visiblePlacement = preview?.kind === "move" && preview.id === id ? preview.placement : placement;
           return <section key={id} ref={(element) => { frames.current[id] = element; }} hidden={hidden}
             className={`${s.window} ${active === id ? s.active : ""} ${preview?.id === id ? s.moving : ""}`}
-            data-panel-id={id} data-player-size={id === "music" && owner.music?.startsWith("https://open.spotify.com/") && !musicEditing ? size.height >= 5 ? "full" : "compact" : undefined} data-style-selected={editorVisible && styleScope === id ? "true" : undefined} data-window-colour={owner.windows[id].colour} data-window-skin={owner.windows[id].skin} data-panel-surface={owner.windows[id].surface} data-panel-typeface={owner.windows[id].typeface} data-expanded={focused === id ? "true" : undefined} aria-labelledby={`window-title-${id}`}
+            data-panel-id={id} data-swap-target={preview?.target===id ? "true" : undefined} data-player-size={id === "music" && owner.music?.startsWith("https://open.spotify.com/") && !musicEditing ? size.height >= 5 ? "full" : "compact" : undefined} data-style-selected={editorVisible && styleScope === id ? "true" : undefined} data-window-colour={owner.windows[id].colour} data-window-skin={owner.windows[id].skin} data-panel-surface={owner.windows[id].surface} data-panel-typeface={owner.windows[id].typeface} data-expanded={focused === id ? "true" : undefined} aria-labelledby={`window-title-${id}`}
             style={{ ...(owner.windows[id].surface === "custom" ? {
                 "--surface-bg": owner.windows[id].customSurface,
                 "--surface-ink": readableColor("#f3f4f3", owner.windows[id].customSurface),
@@ -401,7 +414,6 @@ export function ArmyDesktopPlayground() {
                 <div>
                   {id === "music" && canDesign && !draftOwner && <>
                     <button onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setMusicEditing(true); }}><Music2 size={14} />Change music</button>
-                    {layoutEditing && <button onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); resize(id, size.width, size.height >= 5 ? 3 : 5); }}>{size.height >= 5 ? "Compact player" : "Show full playlist"}</button>}
                   </>}
                   {layoutEditing && <div className={s.rowMoves} role="group" aria-label="Move entire row">
                   <button aria-label="Move row up" title="Move entire row up" disabled={desktop ? !canMovePanelRow(displayLayout,id,-1) : layout.order.indexOf(id) === 0} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); moveRow(id,-1); }}><ArrowUp size={15} />Move up</button>
@@ -411,8 +423,8 @@ export function ArmyDesktopPlayground() {
                   {layoutEditing && <details className={s.sizeOptions}><summary aria-label={`Size and position ${names[id]}`}>Size & position<ChevronDown size={13} /></summary><div>
                   <label>Window width<select aria-label={`${names[id]} width`} disabled={!desktop} value={size.width} onChange={(event) => resize(id, Number(event.target.value))}>{size.width % DESKTOP_HORIZONTAL_STEP !== 0 && <option value={size.width}>{Number(size.width.toFixed(3))}/12 · custom</option>}{Array.from({ length: (DESKTOP_COLUMNS - MIN_PANEL_WIDTH) / DESKTOP_HORIZONTAL_STEP + 1 }, (_, index) => index * DESKTOP_HORIZONTAL_STEP + MIN_PANEL_WIDTH).map((width) => <option value={width} key={width}>{width}/12{width === 4 ? " · narrow" : width === 8 ? " · wide" : width === 12 ? " · full" : ""}</option>)}</select></label>
                   <label>Window height<input aria-label={`${names[id]} height`} type="number" step="any" min={MIN_PANEL_HEIGHT} max={MAX_PANEL_HEIGHT} disabled={!desktop} value={size.height} onChange={(event) => { if (event.currentTarget.value && event.currentTarget.validity.valid) resize(id, size.width, Number(event.currentTarget.value)); }} /></label>
-                  <label>Column<input aria-label={`${names[id]} column`} type="number" step="any" min={1} max={DESKTOP_COLUMNS - size.width + 1} disabled={!desktop} value={(placement?.x ?? 0) + 1} onChange={(event) => { if (event.currentTarget.value && event.currentTarget.validity.valid) { setFocused(null); save(placePanel(displayLayout,id,{x:Number(event.currentTarget.value)-1,y:placement?.y ?? 0}), `${names[id]} moved.`); } }} /></label>
-                  <label>Row<input aria-label={`${names[id]} row`} type="number" min={1} max={10001} step="any" disabled={!desktop} value={(placement?.y ?? 0) + 1} onChange={(event) => { if (event.currentTarget.value && event.currentTarget.validity.valid) { setFocused(null); save(placePanel(displayLayout,id,{x:placement?.x ?? 0,y:Number(event.currentTarget.value)-1}), `${names[id]} moved.`); } }} /></label>
+                  <label>Column<input aria-label={`${names[id]} column`} type="number" step="any" min={1} max={DESKTOP_COLUMNS - size.width + 1} disabled={!desktop} value={(placement?.x ?? 0) + 1} onChange={(event) => { if (event.currentTarget.value && event.currentTarget.validity.valid) { positionPanel(id,Number(event.currentTarget.value)-1,placement?.y ?? 0); } }} /></label>
+                  <label>Row<input aria-label={`${names[id]} row`} type="number" min={1} max={10001} step="any" disabled={!desktop} value={(placement?.y ?? 0) + 1} onChange={(event) => { if (event.currentTarget.value && event.currentTarget.validity.valid) { positionPanel(id,placement?.x ?? 0,Number(event.currentTarget.value)-1); } }} /></label>
 
                   </div></details>}
                 </div>
@@ -437,7 +449,7 @@ export function ArmyDesktopPlayground() {
               onKeyDown={(event) => keys(event, id, true)}><span aria-hidden="true" /></button>}
           </section>;
         })}
-        {ghost && <div className={s.ghost} data-drop-preview aria-hidden="true" style={{ "--panel-left":`calc(${ghost.x / DESKTOP_COLUMNS} * (100% + ${DESKTOP_GAP}px))`, "--panel-top":`${ghost.y * (DESKTOP_ROW+DESKTOP_GAP)}px`, "--panel-width":`calc(${ghost.width / DESKTOP_COLUMNS} * (100% + ${DESKTOP_GAP}px) - ${DESKTOP_GAP}px)`, "--window-height":`${ghost.height * (DESKTOP_ROW+DESKTOP_GAP)-DESKTOP_GAP}px` } as CSSProperties} /> }
+        {ghost && <div className={s.ghost} data-drop-preview data-blocked={preview?.blocked ? "true" : undefined} aria-hidden="true" style={{ "--panel-left":`calc(${ghost.x / DESKTOP_COLUMNS} * (100% + ${DESKTOP_GAP}px))`, "--panel-top":`${ghost.y * (DESKTOP_ROW+DESKTOP_GAP)}px`, "--panel-width":`calc(${ghost.width / DESKTOP_COLUMNS} * (100% + ${DESKTOP_GAP}px) - ${DESKTOP_GAP}px)`, "--window-height":`${ghost.height * (DESKTOP_ROW+DESKTOP_GAP)-DESKTOP_GAP}px` } as CSSProperties}><span>{preview?.target ? `Swap with ${names[preview.target]}` : preview?.blocked ? "Space occupied" : preview?.constrained ? "Edge reached" : preview?.kind === "move" ? "Place here" : "Resize"}</span></div> }
         {placements.length === 0 && <div className={s.empty}><StanStarIcon size={40} /><h2>{docked.length ? "Your panels are in the dock." : "This Army is taking shape."}</h2></div>}
       </div>
       <section className={s.communityInvite} aria-label="Create your own Army"><StanStarIcon size={30} /><strong>MAKE SOME NOISE.</strong><Link href="/create">Start your own Army <ArrowUpRight size={17} /></Link></section>

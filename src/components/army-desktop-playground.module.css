@@ -347,3 +347,11 @@
 
 .headerControls .saveLayout { background:var(--button-colour,#ff009d); color:var(--button-ink,#fff); border:1px solid var(--button-colour,#ff009d); border-radius:6px; padding:7px 10px; }
 .headerControls { flex-wrap:wrap; justify-content:flex-end; }
+
+.desktop .moving { z-index:25; opacity:.65; }
+.desktop .window[data-swap-target=true] { outline:2px solid var(--button-colour,#ff009d); outline-offset:2px; }
+.desktop .ghost > span { position:absolute; top:8px; left:8px; max-width:calc(100% - 16px); padding:5px 8px; border-radius:4px; background:#101512; color:#a7f3d0; font:500 12px/1.5 Arial,sans-serif; }
+.desktop .ghost[data-blocked=true] { border-color:#ff8aa5; }
+.desktop .ghost[data-blocked=true] > span { color:#ffb1c2; }
+
+.desktop .ghost { z-index:30; }

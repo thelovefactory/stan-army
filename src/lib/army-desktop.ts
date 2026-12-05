@@ -271,3 +271,47 @@ export function movePanelRow(layout: DesktopLayout, id: PanelId, direction: -1 |
   for (const item of second) next.positions![item.id].y -= firstBottom-firstTop+gap;
   return placePanel(next,id,next.positions![id]);
 }
+
+/** Direct manipulation never silently rearranges another panel. */
+export function tryPlacePanel(layout:DesktopLayout,id:PanelId,position:GridPosition,size=layout.sizes[id]):DesktopLayout|null {
+  const width=gridBound(size.width,MIN_PANEL_WIDTH,DESKTOP_COLUMNS,layout.sizes[id].width);
+  const height=gridBound(size.height,MIN_PANEL_HEIGHT,MAX_PANEL_HEIGHT,layout.sizes[id].height);
+  const candidate:Placement={id,width,height,x:gridBound(position.x,0,DESKTOP_COLUMNS-width,0),y:gridBound(position.y,0,MAX_PANEL_Y,0)};
+  if(packDesktop(layout).some(item=>item.id!==id && overlaps(candidate,item))) return null;
+  return placePanel(layout,id,candidate,{width,height});
+}
+
+/** Clamp a dragged resize at occupied edges; keep every neighbour's rectangle intact. */
+export function resizePanelInPlace(layout:DesktopLayout,id:PanelId,size:PanelSize,fromLeft=false):DesktopLayout {
+  const visible=packDesktop(layout), current=visible.find(item=>item.id===id);
+  if(!current) return layout;
+  const others=visible.filter(item=>item.id!==id), right=current.x+current.width;
+  const width=gridBound(size.width,MIN_PANEL_WIDTH,fromLeft ? right : DESKTOP_COLUMNS-current.x,current.width);
+  const height=gridBound(size.height,MIN_PANEL_HEIGHT,MAX_PANEL_HEIGHT,current.height);
+  const widths=[width,current.width,...others.map(item=>fromLeft ? right-item.x-item.width : item.x-current.x)].filter(value=>value>=Math.min(width,current.width) && value<=width);
+  const heights=[height,current.height,...others.map(item=>item.y-current.y)].filter(value=>value>=Math.min(height,current.height) && value<=height);
+  let best:Placement|undefined, score=Infinity;
+  for(const w of new Set(widths)) for(const h of new Set(heights)) {
+    const candidate={id,width:w,height:h,x:fromLeft ? right-w : current.x,y:current.y};
+    if(others.some(item=>overlaps(candidate,item))) continue;
+    const cost=(width-w)**2+(height-h)**2;
+    if(cost<score) {best=candidate;score=cost;}
+  }
+  return best ? tryPlacePanel(layout,id,best,best) ?? layout : layout;
+}
+
+/** Optional owner action: close existing vertical holes, keeping columns and sizes. */
+export function tidyDesktop(layout:DesktopLayout):DesktopLayout {
+  const next=snapshot(layout), placed:Placement[]=[];
+  for(const item of packDesktop(layout).sort((a,b)=>a.y-b.y || a.x-b.x)) {
+    let candidate={...item,y:0};
+    let blockers=placed.filter(other=>overlaps(candidate,other));
+    while(blockers.length) {
+      candidate={...candidate,y:Math.max(...blockers.map(other=>other.y+other.height))};
+      blockers=placed.filter(other=>overlaps(candidate,other));
+    }
+    placed.push(candidate);next.positions![item.id]={x:candidate.x,y:candidate.y};
+  }
+  next.order=[...placed.sort((a,b)=>a.y-b.y || a.x-b.x).map(item=>item.id),...layout.order.filter(id=>layout.minimized.includes(id))];
+  return next;
+}
