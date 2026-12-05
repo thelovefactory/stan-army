@@ -2,7 +2,7 @@
 
 Discussed 12 November 2026. This records the proposed direction, not an implemented catalogue or permission system.
 
-An Army is a community space assembled from tools. Its host chooses what belongs, sets the shared starting arrangement and expresses the community's identity. Members can move and resize their own view. Platform navigation, joining, reporting and readable controls remain consistent.
+An Army is a community space assembled from tools. Its host chooses what belongs, sets the shared arrangement and expresses the community's identity. Following the 5 December approval, members use that arrangement with personal expand/collapse and clean-view controls; they do not move or resize modules. Platform navigation, joining, reporting and readable controls remain consistent.
 
 Start each new Army with a small template, rather than every possible tool. A future Add a tool drawer can group the catalogue by purpose:
 
@@ -20,3 +20,5 @@ External social tools depend on provider embeds, access and permission constrain
 The current playground demonstrates five tools: posts, chat, discussions, service-backed music and StanCam. It does not yet provide an Add a tool catalogue, actual host permissions, multi-room creation, shared photo storage or moderation workflows.
 
 The next useful design experiment is the catalogue and a few focused starting templates. It should be possible to build a quiet book club, an expressive music Army or a ridiculous cheese community from the same dependable parts.
+
+The owner-controlled layout prototype and its explicit Save/Cancel flow are documented in [ARMY_OWNER_LAYOUTS.md](ARMY_OWNER_LAYOUTS.md). Actual server permissions and shared persistence remain future work.

@@ -15,6 +15,8 @@ import {
 } from "@/lib/army-desktop";
 import type { DesktopLayout, OwnerDesktop, PanelId } from "@/lib/army-desktop";
 import { edgeScrollSpeed, resizeRect } from "@/lib/army-grid-geometry";
+import { armyViewingLayout, canDesignArmy, saveArmyLayout } from "@/lib/army-layout-access";
+import type { ArmyViewRole } from "@/lib/army-layout-access";
 import { StanCam } from "./stan-cam";
 import { ArmyStreamPlayer } from "./army-stream-player";
 import { ArmyStyleEditor } from "./army-style-editor";
@@ -51,6 +53,13 @@ type Gesture = {
 
 export function ArmyDesktopPlayground() {
   const demo = useDemo();
+  const [role,setRole]=useState<ArmyViewRole>("owner");
+  const canDesign=canDesignArmy(role);
+  const [clean,setClean]=useState(false);
+  const [collapsed,setCollapsed]=useState<PanelId[]>([]);
+  const [layoutDraft,setLayoutDraft]=useState<DesktopLayout|null>(null);
+  const layoutEditing=canDesign && layoutDraft!==null;
+  const cleanAppearance=useMemo(()=>parseOwnerDesktop(null),[]);
   const ready = useSyncExternalStore(subscribe, clientReady, serverReady);
   const joined = demo.enlisted.includes("army-nova");
   const ownerRaw = useSyncExternalStore(subscribe, () => read(OWNER_DESKTOP_KEY), serverSnapshot);
@@ -59,15 +68,16 @@ export function ArmyDesktopPlayground() {
   const [unsavedOwner, setUnsavedOwner] = useState<OwnerDesktop | null>(null);
   const committedOwner = unsavedOwner ?? savedOwner;
   const [draftOwner, setDraftOwner] = useState<OwnerDesktop | null>(null);
-  const owner = draftOwner ?? committedOwner;
+  const design = canDesign ? draftOwner ?? committedOwner : committedOwner;
+  const owner = clean ? {...cleanAppearance,layout:design.layout,music:design.music} : design;
   const [editorVisible, setEditorVisible] = useState(false);
   const [styleScope, setStyleScope] = useState<StyleScope>("feed");
   const [styleSection, setStyleSection] = useState<StyleSection>("themes");
   const styleTrigger = useRef<HTMLButtonElement>(null);
   const styleReturn = useRef<HTMLElement | null>(null);
-  const savedLayout = useMemo(() => parseDesktop(personalRaw, owner.layout), [personalRaw, owner.layout]);
-  const [unsavedLayout, setUnsavedLayout] = useState<DesktopLayout | null>(null);
-  const layout = unsavedLayout ?? savedLayout;
+  const viewingLayout=useMemo(()=>armyViewingLayout(design.layout,collapsed),[design.layout,collapsed]);
+  const layout=layoutEditing ? layoutDraft : viewingLayout;
+  const docked=layoutEditing ? layout.minimized : collapsed.filter(id=>!design.layout.minimized.includes(id));
   const desktop = useSyncExternalStore(subscribeDesktop, desktopSnapshot, () => false);
   const [modern, setModern] = useState(true);
   const [musicEditing, setMusicEditing] = useState(false);
@@ -84,7 +94,8 @@ export function ArmyDesktopPlayground() {
   const grid = useRef<HTMLDivElement>(null);
   const dockRefs = useRef<Partial<Record<PanelId, HTMLButtonElement | null>>>({});
   const frames = useRef<Partial<Record<PanelId, HTMLElement | null>>>({});
-  const displayLayout = preview?.layout ?? (focused ? resizePanel(layout, focused, { width: 12, height: Math.max(6, layout.sizes[focused].height) }) : layout);
+  const visibleFocus=focused && !layout.minimized.includes(focused) ? focused : null;
+  const displayLayout = preview?.layout ?? (visibleFocus ? resizePanel(layout, visibleFocus, { width: 12, height: Math.max(6, layout.sizes[visibleFocus].height) }) : layout);
   const placements = packDesktop(displayLayout);
   const ghost = preview ? placements.find((item) => item.id === preview.id) : undefined;
   // Keep DOM nodes stable throughout gestures: moving DOM nodes can lose pointer capture.
@@ -92,20 +103,39 @@ export function ArmyDesktopPlayground() {
   const join = () => { if (!joined) demo.toggle("army-nova"); };
 
   function save(next: DesktopLayout, message: string) {
-    try {
-      localStorage.setItem(PERSONAL_DESKTOP_KEY, JSON.stringify(next)); setUnsavedLayout(null); setWarning(false);
-      window.dispatchEvent(new Event(eventName)); setNotice(message);
-    } catch {
-      setUnsavedLayout(next); setWarning(true); setNotice("Layout changed for this visit, but browser storage is unavailable. It won’t survive refresh.");
-    }
+    if (!layoutEditing) return;
+    setLayoutDraft(next); setNotice(message);
+  }
+  function beginLayout() {
+    if (!canDesign || draftOwner) return;
+    finish(false); setFocused(null); setCollapsed([]); setClean(false); setMusicEditing(false);
+    setLayoutDraft(structuredClone(committedOwner.layout)); setNotice("Editing the Army layout. Save to keep your changes.");
+  }
+  function cancelLayout() {
+    finish(false); setLayoutDraft(null); setFocused(null); setNotice("Layout changes cancelled.");
+  }
+  function commitLayout() {
+    if (!layoutDraft) return;
+    const next=saveArmyLayout(committedOwner,layoutDraft,role);
+    if (!next) return;
+    finish(false); saveOwner(next,"Army layout saved on this device. Members see this arrangement.");
+    setLayoutDraft(null); setCollapsed([]); setFocused(null);
+  }
+  function changeRole(next:ArmyViewRole) {
+    finish(false); setLayoutDraft(null); setDraftOwner(null); setEditorVisible(false);
+    setMusicEditing(false); setFocused(null); setCollapsed([]); setModern(true); setRole(next);
+    setNotice("Demo view changed. Unsaved design changes were discarded.");
   }
   function saveOwner(next: OwnerDesktop, message: string) {
+    if (!canDesign) return;
     try {
       localStorage.setItem(OWNER_DESKTOP_KEY, JSON.stringify(next)); setUnsavedOwner(null); setWarning(false);
       window.dispatchEvent(new Event(eventName)); setNotice(message);
     } catch { setUnsavedOwner(next); setWarning(true); setNotice("Host changes are visible for this visit but could not be saved."); }
   }
   function openStyle(id?: PanelId) {
+    if (!canDesign || layoutEditing) return;
+    setClean(false); setMusicEditing(false);
     if (!editorVisible || id) styleReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : styleTrigger.current;
     finish(false); setFocused(null);
     if (!draftOwner) setDraftOwner(structuredClone(committedOwner));
@@ -122,32 +152,39 @@ export function ArmyDesktopPlayground() {
   }
   function cancelStyle() { setDraftOwner(null); hideStyle(); }
   function commitStyle(next: OwnerDesktop) {
+    if (!canDesign) return;
     saveOwner(next, "Army style saved on this device."); setDraftOwner(null); hideStyle();
   }
   function reset() {
-    finish(false);
-    setFocused(null); setActive("feed");
-    try {
-      localStorage.removeItem(PERSONAL_DESKTOP_KEY); setUnsavedLayout(null); setWarning(false);
-      window.dispatchEvent(new Event(eventName)); setNotice("Back to the Army’s starting layout. Your drafts are still here.");
-    } catch { setUnsavedLayout(structuredClone(owner.layout)); setWarning(true); setNotice("Starting layout restored for this visit; browser storage could not be updated."); }
+    if (!layoutEditing) return;
+    finish(false); setFocused(null); setLayoutDraft(structuredClone(committedOwner.layout));
+    setNotice("Unsaved layout changes reset.");
   }
   function minimize(id: PanelId) {
-    const hidden = layout.minimized.includes(id);
-    if (focused === id) setFocused(null);
-    save(setPanelMinimized(layout, id, !hidden), `${names[id]} ${hidden ? "restored" : "minimized to the dock"}. Drafts stay in the window.`);
-    if (!hidden) requestAnimationFrame(() => dockRefs.current[id]?.focus());
+    const hidden=layout.minimized.includes(id);
+    if (focused===id) setFocused(null);
+    if (layoutEditing) {
+      save(setPanelMinimized(layout,id,!hidden),`${names[id]} ${hidden ? "added to" : "hidden from"} the Army layout. Save to keep this change.`);
+    } else {
+      if (design.layout.minimized.includes(id)) return;
+      setCollapsed(previous=>previous.includes(id) ? previous.filter(item=>item!==id) : [...previous,id]);
+      setNotice(`${names[id]} ${hidden ? "restored" : "collapsed"} for your visit.`);
+    }
+    if (!hidden) requestAnimationFrame(()=>dockRefs.current[id]?.focus());
   }
   function resize(id: PanelId, width: number, height = displayLayout.sizes[id].height) {
+    if (!layoutEditing) return;
     const next = resizePanel(displayLayout, id, { width, height });
     setFocused(null);
     save(next, `${names[id]}: ${next.sizes[id].width} columns wide, ${next.sizes[id].height} rows high. Neighbours made room.`);
   }
   function move(id: PanelId, index: number) {
+    if (!layoutEditing) return;
     const target = layout.order[index];
     save(desktop && target && target !== id && !layout.minimized.includes(target) ? swapPanelSlots(layout, id, target) : movePanel(layout, id, index), `${names[id]} moved.`);
   }
   function moveRow(id: PanelId, direction: -1 | 1) {
+    if (!layoutEditing) return;
     if (!desktop) { move(id,layout.order.indexOf(id)+direction); return; }
     const before = frames.current[id]?.getBoundingClientRect().top;
     setFocused(null);
@@ -166,7 +203,7 @@ export function ArmyDesktopPlayground() {
     gesture.current = null; draft.current = null; setPreview(null); setInteracting(false);
     if (current?.handle.hasPointerCapture(current.pointerId)) current.handle.releasePointerCapture(current.pointerId);
     const scrollY = window.scrollY;
-    if (commit && current && next) { setFocused(null); save(next, `${names[current.id]} ${current.kind === "move" ? "moved" : "resized"}. Your arrangement is saved on this device.`); requestAnimationFrame(() => window.scrollTo({top:scrollY,behavior:"instant"})); }
+    if (commit && current && next) { setFocused(null); save(next, `${names[current.id]} ${current.kind === "move" ? "moved" : "resized"}. Save layout to keep your changes.`); requestAnimationFrame(() => window.scrollTo({top:scrollY,behavior:"instant"})); }
   }
   useEffect(() => {
     const dismiss = (event: globalThis.PointerEvent) => {
@@ -196,7 +233,7 @@ export function ArmyDesktopPlayground() {
   }, []);
 
   function start(event: PointerEvent<HTMLButtonElement>, id: PanelId, kind: Gesture["kind"]) {
-    if (!desktop || gesture.current || event.button !== 0 || !grid.current) return;
+    if (!layoutEditing || !desktop || gesture.current || event.button !== 0 || !grid.current) return;
     event.preventDefault();
     event.currentTarget.focus({preventScroll:true});
     for (const menu of grid.current.querySelectorAll("details[open]")) menu.removeAttribute("open");
@@ -265,6 +302,7 @@ export function ArmyDesktopPlayground() {
     draft.current = next; setPreview({ id: current.id, kind: current.kind, layout: next });
   }
   function keys(event: KeyboardEvent<HTMLButtonElement>, id: PanelId, resizing = false, fromLeft = false) {
+    if (!layoutEditing) return;
     if (event.key === "Escape") { finish(false); return; }
     const directions: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
     const direction = directions[event.key]; if (!direction) return;
@@ -274,7 +312,7 @@ export function ArmyDesktopPlayground() {
       const size = displayLayout.sizes[id];
       const next = resizePanel(displayLayout, id, { width: size.width + (/Left|Right/.test(event.key) ? direction * DESKTOP_HORIZONTAL_STEP * (fromLeft ? -1 : 1) : 0), height: size.height + (/Up|Down/.test(event.key) ? direction * DESKTOP_VERTICAL_STEP : 0) }, fromLeft);
       setFocused(null);
-      save(next, `${names[id]} resized. Your arrangement is saved on this device.`);
+      save(next, `${names[id]} resized. Save layout to keep your changes.`);
     } else if (desktop) {
       setFocused(null);
       const slot = packDesktop(displayLayout).find((item) => item.id === id)!;
@@ -282,7 +320,7 @@ export function ArmyDesktopPlayground() {
     } else if (/Up|Down/.test(event.key)) moveRow(id,direction as -1 | 1);
   }
 
-  return <main id="main" className={`${s.desktop} ${s[owner.look]}`} data-desktop-playground data-interacting={interacting ? "true" : undefined} data-interface={modern ? "modern" : "original"} data-animated-background={owner.room.image?.animated ? "true" : undefined} data-room-style={owner.look} data-editor-open={editorVisible ? "true" : undefined} data-window-corners={owner.corners} data-window-frame={owner.frame} data-header-typeface={owner.header.typeface}
+  return <main id="main" className={`${s.desktop} ${s[owner.look]}`} data-desktop-playground data-layout-editing={layoutEditing ? "true" : undefined} data-view-role={role} data-clean-view={clean ? "true" : undefined} data-interacting={interacting ? "true" : undefined} data-interface={modern ? "modern" : "original"} data-animated-background={owner.room.image?.animated ? "true" : undefined} data-room-style={owner.look} data-editor-open={editorVisible ? "true" : undefined} data-window-corners={owner.corners} data-window-frame={owner.frame} data-header-typeface={owner.header.typeface}
     style={{ "--participation": { mint: "#e1f5eb", pink: "#fce8f3", yellow: "#fff6d5" }[owner.participation],
       "--page-colour": owner.room.colour, "--header-colour": owner.header.colour, "--header-ink": readableColor("#f3f5f3", owner.header.colour),
       "--header-font": { sans: "Arial,Helvetica,sans-serif", mono: "'Courier New',monospace", chunky: "DesktopChunky,Impact,sans-serif", serif: "Georgia,serif" }[owner.header.typeface],
@@ -300,12 +338,20 @@ export function ArmyDesktopPlayground() {
     <div className={s.wrap}>
       <header className={s.armyHeader} aria-labelledby="playground-army-name">
       <div className={s.breadcrumb}><Link href="/armies/nova"><ArrowLeft size={14} />Original Army</Link><div className={s.headerControls}>
-        <label className={s.viewSelect}><span className="sr-only">Interface style</span><select aria-label="Interface style" value={modern ? "modern" : "original"} onChange={(event) => setModern(event.target.value === "modern")}><option value="modern">Modern view</option><option value="original">Original view</option></select><ChevronDown size={12} aria-hidden="true" /></label>
-        <button ref={styleTrigger} className={s.styleTrigger} aria-expanded={editorVisible} onClick={() => editorVisible ? hideStyle() : openStyle()}><Palette size={14} />{draftOwner ? "Editing style" : "Army style"}<ChevronDown size={12} aria-hidden="true" /></button>
-        <details className={`${s.ownerSettings} ${s.layoutSettings}`}><summary>Layout<ChevronDown size={12} aria-hidden="true" /></summary><div>
-          <button disabled={!!draftOwner} onClick={() => saveOwner({ ...owner, layout: structuredClone(layout) }, "Starting layout saved for this local host demo. Members can still make their own arrangement.")}>Use this as the starting layout <Check size={16} /></button>
-          <button className={s.resetStyle} disabled={!!draftOwner} onClick={reset}><RotateCcw size={16} />Reset layout</button>
-        </div></details>
+        {canDesign && <label className={s.viewSelect}><span className="sr-only">Interface style</span><select aria-label="Interface style" value={modern ? "modern" : "original"} onChange={(event) => setModern(event.target.value === "modern")}><option value="modern">Modern view</option><option value="original">Original view</option></select><ChevronDown size={12} aria-hidden="true" /></label>}
+        <button className={s.styleTrigger} aria-pressed={clean} disabled={layoutEditing || !!draftOwner} onClick={()=>setClean(!clean)}>{clean ? "View custom" : "View clean"}</button>
+        {canDesign && <button ref={styleTrigger} className={s.styleTrigger} disabled={layoutEditing} aria-expanded={editorVisible} onClick={() => editorVisible ? hideStyle() : openStyle()}><Palette size={14} />{draftOwner ? "Editing style" : "Army style"}<ChevronDown size={12} aria-hidden="true" /></button>}
+        {canDesign && !layoutEditing && <button className={s.styleTrigger} disabled={!ready || !!draftOwner} onClick={beginLayout}>Edit layout</button>}
+        {layoutEditing && <>
+          <button className={s.styleTrigger} onClick={cancelLayout}>Cancel layout</button>
+          <button className={`${s.styleTrigger} ${s.saveLayout}`} onClick={commitLayout}><Check size={14} />Save layout</button>
+          <details className={`${s.ownerSettings} ${s.layoutSettings}`}><summary>Layout tools<ChevronDown size={12} aria-hidden="true" /></summary><div>
+            <button className={s.resetStyle} onClick={reset}><RotateCcw size={16} />Reset changes</button>
+            {personalRaw && <button onClick={()=>{setLayoutDraft(parseDesktop(personalRaw,committedOwner.layout));setNotice("Previous arrangement imported as a draft. Save to use it for the Army.");}}>Use previous arrangement</button>}
+          </div></details>
+        </>}
+        {!layoutEditing && (collapsed.length>0 || focused) && <button className={s.styleTrigger} onClick={()=>{setCollapsed([]);setFocused(null);}}>Restore view</button>}
+        <label className={s.viewSelect}><span className="sr-only">Demo view</span><select aria-label="Demo view" disabled={!ready} value={role} onChange={(event)=>changeRole(event.target.value as ArmyViewRole)}><option value="owner">Army owner · demo</option><option value="member">Member · demo</option><option value="visitor">Visitor · demo</option></select><ChevronDown size={12} aria-hidden="true" /></label>
         </div><span>LOCAL DEMO</span></div>
       <div className={s.identity}>
         <Image src="/images/artist.jpg" alt="Nova Reign" width={66} height={66} priority />
@@ -315,8 +361,8 @@ export function ArmyDesktopPlayground() {
       </header>
 
       <p className={warning ? s.status : "sr-only"} role="status" aria-live="polite">{notice}</p>
-      <p id="desktop-key-help" className="sr-only">Drag a window anywhere on the grid. Neighbours keep their sizes and move down if needed. Drop onto another window’s title bar or centre to exchange spaces. Drop in an empty gap to place it there. Arrow keys on a title move it across the grid. Shift plus arrows resizes it. Arrow keys on the corner resize. Escape cancels dragging. Sizing also has a menu. Mobile uses stacked windows.</p>
-      {focused && <button className={s.focusReturn} onClick={() => setFocused(null)}><ArrowLeft size={16} />Restore layout</button>}
+      <p id="desktop-key-help" hidden={!layoutEditing} className="sr-only">Drag a window anywhere on the grid. Neighbours keep their sizes and move down if needed. Drop onto another window’s title bar or centre to exchange spaces. Drop in an empty gap to place it there. Arrow keys on a title move it across the grid. Shift plus arrows resizes it. Arrow keys on the corner resize. Escape cancels dragging. Sizing also has a menu. Mobile uses stacked windows.</p>
+      {focused && <button className={s.focusReturn} onClick={() => setFocused(null)}><ArrowLeft size={16} />Back to Army view</button>}
 
       <div ref={grid} className={`${s.grid} ${preview ? s.gridActive : ""}`} style={{"--grid-height":`${Math.max(placements.length ? 0 : 200,...placements.map((item)=>(item.y+item.height)*(DESKTOP_ROW+DESKTOP_GAP)-DESKTOP_GAP))}px`,...(interacting ? {minHeight:gridMinHeight} : {})} as CSSProperties} data-window-grid>
         {ordered.map((id) => {
@@ -341,61 +387,61 @@ export function ArmyDesktopPlayground() {
             onFocusCapture={() => setActive(id)} onPointerDownCapture={() => setActive(id)}>
             <header className={s.titlebar}>
               <h2 id={`window-title-${id}`} className="sr-only">{names[id]}</h2>
-              <button className={s.dragHandle} aria-label={`Move ${names[id]}`} aria-describedby="desktop-key-help"
+              {layoutEditing ? <button className={s.dragHandle} aria-label={`Move ${names[id]}`} aria-describedby="desktop-key-help"
                 onPointerDown={(event) => start(event, id, "move")} onPointerMove={track}
                 onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onLostPointerCapture={() => { if (gesture.current) finish(false); }}
                 onKeyDown={(event) => keys(event, id)} title="Drop on a panel to swap · drop in a gap to place · arrow keys to move">
                 <GripVertical className={s.grip} size={15} /><Icon size={17} /><span className={s.windowTitle}>{names[id]}</span>
-              </button>
-              <button className={s.windowControl} aria-label={`Edit ${names[id]} style`} title={`Style ${names[id]}`} onClick={() => openStyle(id)}><Palette size={13} /></button>
+              </button> : <div className={s.panelLabel}><Icon size={15} /><span className={s.windowTitle}>{names[id]}</span></div>}
+              {canDesign && <button className={s.windowControl} disabled={layoutEditing} aria-label={`Edit ${names[id]} style`} title={`Style ${names[id]}`} onClick={() => openStyle(id)}><Palette size={13} /></button>}
               <details className={s.windowMenu} onKeyDown={(event) => {
                 if (event.key === "Escape" && event.currentTarget.open) { event.stopPropagation(); for (const submenu of event.currentTarget.querySelectorAll("details[open]")) submenu.removeAttribute("open"); event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); }
               }}>
                 <summary aria-label={`Panel options ${names[id]}`} title="Panel options"><MoreHorizontal size={15} /></summary>
                 <div>
-                  {id === "music" && <>
+                  {id === "music" && canDesign && !draftOwner && <>
                     <button onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setMusicEditing(true); }}><Music2 size={14} />Change music</button>
-                    <button onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); resize(id, size.width, size.height >= 5 ? 3 : 5); }}>{size.height >= 5 ? "Compact player" : "Show full playlist"}</button>
+                    {layoutEditing && <button onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); resize(id, size.width, size.height >= 5 ? 3 : 5); }}>{size.height >= 5 ? "Compact player" : "Show full playlist"}</button>}
                   </>}
-                  <div className={s.rowMoves} role="group" aria-label="Move entire row">
+                  {layoutEditing && <div className={s.rowMoves} role="group" aria-label="Move entire row">
                   <button aria-label="Move row up" title="Move entire row up" disabled={desktop ? !canMovePanelRow(displayLayout,id,-1) : layout.order.indexOf(id) === 0} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); moveRow(id,-1); }}><ArrowUp size={15} />Move up</button>
                   <button aria-label="Move row down" title="Move entire row down" disabled={desktop ? !canMovePanelRow(displayLayout,id,1) : layout.order.indexOf(id) === layout.order.length - 1} onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); moveRow(id,1); }}><ArrowDown size={15} />Move down</button>
-                  </div>
+                  </div>}
                   <button aria-label={`${focused === id ? "Restore" : "Expand"} ${names[id]}`} onClick={(event) => { const menu = event.currentTarget.closest("details"); const trigger = menu?.querySelector("summary"); for (const submenu of menu?.querySelectorAll("details[open]") ?? []) submenu.removeAttribute("open"); menu?.removeAttribute("open"); trigger?.focus({preventScroll:true}); setFocused(focused === id ? null : id); setActive(id); requestAnimationFrame(() => { frames.current[id]?.scrollIntoView({block:"nearest", behavior:"instant"}); }); }}><Maximize2 size={14} />{focused === id ? "Restore size" : "Expand panel"}</button>
-                  <details className={s.sizeOptions}><summary aria-label={`Size and position ${names[id]}`}>Size & position<ChevronDown size={13} /></summary><div>
+                  {layoutEditing && <details className={s.sizeOptions}><summary aria-label={`Size and position ${names[id]}`}>Size & position<ChevronDown size={13} /></summary><div>
                   <label>Window width<select aria-label={`${names[id]} width`} disabled={!desktop} value={size.width} onChange={(event) => resize(id, Number(event.target.value))}>{size.width % DESKTOP_HORIZONTAL_STEP !== 0 && <option value={size.width}>{Number(size.width.toFixed(3))}/12 · custom</option>}{Array.from({ length: (DESKTOP_COLUMNS - MIN_PANEL_WIDTH) / DESKTOP_HORIZONTAL_STEP + 1 }, (_, index) => index * DESKTOP_HORIZONTAL_STEP + MIN_PANEL_WIDTH).map((width) => <option value={width} key={width}>{width}/12{width === 4 ? " · narrow" : width === 8 ? " · wide" : width === 12 ? " · full" : ""}</option>)}</select></label>
                   <label>Window height<input aria-label={`${names[id]} height`} type="number" step="any" min={MIN_PANEL_HEIGHT} max={MAX_PANEL_HEIGHT} disabled={!desktop} value={size.height} onChange={(event) => { if (event.currentTarget.value && event.currentTarget.validity.valid) resize(id, size.width, Number(event.currentTarget.value)); }} /></label>
                   <label>Column<input aria-label={`${names[id]} column`} type="number" step="any" min={1} max={DESKTOP_COLUMNS - size.width + 1} disabled={!desktop} value={(placement?.x ?? 0) + 1} onChange={(event) => { if (event.currentTarget.value && event.currentTarget.validity.valid) { setFocused(null); save(placePanel(displayLayout,id,{x:Number(event.currentTarget.value)-1,y:placement?.y ?? 0}), `${names[id]} moved.`); } }} /></label>
                   <label>Row<input aria-label={`${names[id]} row`} type="number" min={1} max={10001} step="any" disabled={!desktop} value={(placement?.y ?? 0) + 1} onChange={(event) => { if (event.currentTarget.value && event.currentTarget.validity.valid) { setFocused(null); save(placePanel(displayLayout,id,{x:placement?.x ?? 0,y:Number(event.currentTarget.value)-1}), `${names[id]} moved.`); } }} /></label>
 
-                  </div></details>
+                  </div></details>}
                 </div>
               </details>
 
-              <button className={s.windowControl} aria-label={`Minimize ${names[id]}`} onClick={() => minimize(id)}><Minus size={14} /></button>
+              <button className={s.windowControl} aria-label={layoutEditing ? `Hide ${names[id]} from Army layout` : `Collapse ${names[id]}`} onClick={() => minimize(id)}><Minus size={14} /></button>
             </header>
             <div className={s.windowBody} data-window-content={id}>
               {id === "feed" && <div className={s.feedContents}><DesktopComposer joined={joined} join={join} />{[...(demo.notes["army-nova"] ?? []), fanNotes[1], fanNotes[0], fanNotes[2], fanNotes[3]].map((note) => <DesktopPost key={note.id} note={note} />)}<Link className={s.archive} href="/armies/nova/posts">View all posts <ArrowUpRight size={16} /></Link></div>}
               {id === "chat" && <DesktopChat joined={joined} join={join} windowed />}
-              {id === "music" && ready && <ArmyStreamPlayer source={owner.music} full={size.height >= 5} editing={musicEditing} edit={() => setMusicEditing(true)} cancel={() => setMusicEditing(false)} save={(music) => { saveOwner({...committedOwner,music}, music ? "Music link saved on this device." : "Music removed on this device."); setMusicEditing(false); }} />}
+              {id === "music" && ready && (!design.layout.minimized.includes("music") || layoutEditing) && <ArmyStreamPlayer canEdit={canDesign && !draftOwner}  source={owner.music} full={size.height >= 5} editing={canDesign && musicEditing} edit={() => {if(canDesign && !draftOwner) setMusicEditing(true);}} cancel={() => setMusicEditing(false)} save={(music) => { if(!canDesign || draftOwner) return; saveOwner({...committedOwner,music}, music ? "Music link saved on this device." : "Music removed on this device."); setMusicEditing(false); }} />}
               {id === "board" && <DesktopDiscussions windowed />}
               {id === "stancam" && <StanCam />}
             </div>
-            <button className={`${s.resizeHandle} ${s.resizeLeft}`} aria-label={`Resize ${names[id]} from left`} aria-describedby="desktop-key-help" title="Drag left to make this window wider"
+            {layoutEditing && <button className={`${s.resizeHandle} ${s.resizeLeft}`} aria-label={`Resize ${names[id]} from left`} aria-describedby="desktop-key-help" title="Drag left to make this window wider"
               onPointerDown={(event) => start(event, id, "resize-left")} onPointerMove={track}
               onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onLostPointerCapture={() => { if (gesture.current) finish(false); }}
-              onKeyDown={(event) => keys(event, id, true, true)}><span aria-hidden="true" /></button>
-            <button className={s.resizeHandle} aria-label={`Resize ${names[id]}`} aria-describedby="desktop-key-help" title="Drag to resize · arrow keys to resize"
+              onKeyDown={(event) => keys(event, id, true, true)}><span aria-hidden="true" /></button>}
+            {layoutEditing && <button className={s.resizeHandle} aria-label={`Resize ${names[id]}`} aria-describedby="desktop-key-help" title="Drag to resize · arrow keys to resize"
               onPointerDown={(event) => start(event, id, "resize")} onPointerMove={track}
               onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onLostPointerCapture={() => { if (gesture.current) finish(false); }}
-              onKeyDown={(event) => keys(event, id, true)}><span aria-hidden="true" /></button>
+              onKeyDown={(event) => keys(event, id, true)}><span aria-hidden="true" /></button>}
           </section>;
         })}
         {ghost && <div className={s.ghost} data-drop-preview aria-hidden="true" style={{ "--panel-left":`calc(${ghost.x / DESKTOP_COLUMNS} * (100% + ${DESKTOP_GAP}px))`, "--panel-top":`${ghost.y * (DESKTOP_ROW+DESKTOP_GAP)}px`, "--panel-width":`calc(${ghost.width / DESKTOP_COLUMNS} * (100% + ${DESKTOP_GAP}px) - ${DESKTOP_GAP}px)`, "--window-height":`${ghost.height * (DESKTOP_ROW+DESKTOP_GAP)-DESKTOP_GAP}px` } as CSSProperties} /> }
-        {layout.minimized.length === PANEL_IDS.length && <div className={s.empty}><StanStarIcon size={40} /><h2>Everyone’s in the dock.</h2></div>}
+        {placements.length === 0 && <div className={s.empty}><StanStarIcon size={40} /><h2>{docked.length ? "Your panels are in the dock." : "This Army is taking shape."}</h2></div>}
       </div>
       <section className={s.communityInvite} aria-label="Create your own Army"><StanStarIcon size={30} /><strong>MAKE SOME NOISE.</strong><Link href="/create">Start your own Army <ArrowUpRight size={17} /></Link></section>
-      {layout.minimized.length > 0 && <nav className={s.dock} aria-label="Minimized Army windows">{layout.minimized.map((id) => { const Icon = icons[id];
+      {docked.length > 0 && <nav className={s.dock} aria-label="Minimized Army windows">{docked.map((id) => { const Icon = icons[id];
         return <button key={id} ref={(element) => { dockRefs.current[id] = element; }} aria-label={`Show ${names[id]}`} onClick={() => {
           minimize(id); setFocused(null); setActive(id);
           requestAnimationFrame(() => frames.current[id]?.scrollIntoView({ block: "nearest", behavior: "instant" }));
@@ -403,6 +449,6 @@ export function ArmyDesktopPlayground() {
       })}</nav>}
 
     </div>
-    {draftOwner && <ArmyStyleEditor initial={committedOwner} visible={editorVisible} scope={styleScope} section={styleSection} onScope={setStyleScope} onSection={setStyleSection} onPreview={setDraftOwner} onHide={hideStyle} onCancel={cancelStyle} onSave={commitStyle} />}
+    {canDesign && draftOwner && <ArmyStyleEditor initial={committedOwner} visible={editorVisible} scope={styleScope} section={styleSection} onScope={setStyleScope} onSection={setStyleSection} onPreview={setDraftOwner} onHide={hideStyle} onCancel={cancelStyle} onSave={commitStyle} />}
   </main>;
 }

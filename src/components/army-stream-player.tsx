@@ -5,7 +5,8 @@ import { ArrowUpRight, Music2 } from "lucide-react";
 import { parseArmyMusic } from "@/lib/army-music";
 import s from "./army-stream-player.module.css";
 
-export function ArmyStreamPlayer({ source, edit, editing = false, full = false, save, cancel }: {
+export function ArmyStreamPlayer({ source, edit, editing = false, full = false, save, cancel, canEdit = false }: {
+  canEdit?: boolean;
   source: string | null;
   edit: () => void;
   editing?: boolean;
@@ -15,7 +16,7 @@ export function ArmyStreamPlayer({ source, edit, editing = false, full = false, 
 }) {
   const music = parseArmyMusic(source);
   return <section className={s.player} data-window-body="music" data-player-size={full ? "full" : "compact"} aria-label="Army stereo">
-    {editing && <MusicLinkForm key={source ?? "empty"} source={source} save={save} cancel={cancel} />}
+    {canEdit && editing && <MusicLinkForm key={source ?? "empty"} source={source} save={save} cancel={cancel} />}
     {music ? <>
       {music.embed && <iframe className={s.embed} title={`${music.label} Army player`} src={music.embed} width="100%" height={music.provider === "spotify" ? full ? 352 : 152 : full ? 450 : 175} allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" allowFullScreen loading="lazy" referrerPolicy="strict-origin-when-cross-origin" />}
       <div className={s.fallback} data-link-only={!music.embed || undefined}>
@@ -23,7 +24,7 @@ export function ArmyStreamPlayer({ source, edit, editing = false, full = false, 
         {!music.embed && <p>Choose an album or playlist to listen here.</p>}
       </div>
       <p className="sr-only">Playback and controls are supplied by {music.label}. Availability, previews and sign-in requirements depend on the service.</p>
-    </> : !editing && <div className={s.empty}><Music2 size={24} /><h3>Your Army’s soundtrack.</h3><button onClick={edit}>Add a music link<ArrowUpRight size={14} /></button></div>}
+    </> : !editing && <div className={s.empty}><Music2 size={24} /><h3>Your Army’s soundtrack.</h3>{canEdit && <button onClick={edit}>Add a music link<ArrowUpRight size={14} /></button>}</div>}
   </section>;
 }
 

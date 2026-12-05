@@ -3,6 +3,6 @@ import { ArmyDesktopPlayground } from "@/components/army-desktop-playground";
 
 export const metadata: Metadata = {
   title: "Nova — desktop playground",
-  description: "An experimental personal, snap-to-grid Army desktop. Move the windows, not the community.",
+  description: "An owner-designed Army space. Shape the layout as its host, or explore the member view.",
 };
 export default function Page() { return <ArmyDesktopPlayground />; }

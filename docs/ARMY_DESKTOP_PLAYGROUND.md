@@ -1,5 +1,7 @@
 # Army desktop playground
 
+Current interaction policy (approved 5 December): only the owner can arrange or style the Army, through explicit Edit layout and Save/Cancel. Members see that saved design, with temporary expand/collapse and clean viewing. See [ARMY_OWNER_LAYOUTS.md](ARMY_OWNER_LAYOUTS.md) for role simulation, storage and legacy import. The spatial behaviour below describes the owner’s editor.
+
 Review `/nova-playground`. This separate grid experiment uses Nova’s existing demo content. `/armies/nova`, its saved themes and `/nova-preview` retain their existing presentation.
 
 ## Spatial behaviour
@@ -28,7 +30,7 @@ See [customisation research and sources](ARMY_CUSTOMISATION_RESEARCH.md) for the
 
 ## Local prototype boundaries
 
-Personal arrangements use `stan-army:desktop:personal:v1:army-nova`. Appearance and starting layout save separately under `stan-army:desktop:owner:v1:army-nova`. Personal arrangements take precedence; Reset layout restores the current starting layout. The exposed appearance editor is for this local experiment, with no claim of real ownership or role enforcement. Previously saved appearance data gains safe default surface and typeface values. Neither storage key grants permissions.
+Appearance and the shared owner layout save under `stan-army:desktop:owner:v1:army-nova`. The old personal-layout record is preserved for explicit owner import and no longer takes precedence. Member viewing choices remain in memory for the visit. The exposed appearance editor is for this local experiment, with no claim of real ownership or role enforcement. Previously saved appearance data gains safe default surface and typeface values. Neither storage key grants permissions.
 
 This adds no authentication, database, publishing, arbitrary CSS, third-party embeds or new posting feed. Styling is scoped to the playground. Stored options use validated enums and bounded numbers. Invalid collisions are repaired without dropping panels. Existing study components are reused; their normal rendering is unchanged. Drafts survive rearrangement but not refresh. Layout preferences survive refresh. Storage failure keeps the temporary arrangement operable.
 

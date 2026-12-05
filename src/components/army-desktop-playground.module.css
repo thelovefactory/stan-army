@@ -339,3 +339,11 @@
  .grid > .window,.grid > .ghost { position:absolute; left:var(--panel-left); top:var(--panel-top); width:var(--panel-width); height:var(--window-height); }
  .grid > .empty { min-height:200px; }
 }
+
+.panelLabel { display:flex; align-items:center; gap:8px; flex:1; min-width:0; padding:4px; min-height:30px; }
+.panelLabel > svg { flex-shrink:0; color:var(--accent); }
+.desktop .styleTrigger:disabled { opacity:.45; }
+@media (max-width:650px) { .headerControls { flex-wrap:wrap; justify-content:flex-end; } }
+
+.headerControls .saveLayout { background:var(--button-colour,#ff009d); color:var(--button-ink,#fff); border:1px solid var(--button-colour,#ff009d); border-radius:6px; padding:7px 10px; }
+.headerControls { flex-wrap:wrap; justify-content:flex-end; }

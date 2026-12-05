@@ -29,3 +29,8 @@ Treat this as a guiding product principle for current and future development.
 Where practical, make existing media modules optional within the customisation controls. Don't undertake a major rebuild or add unnecessary complexity.
 
 **The platform provides the tools. The stans decide what to do with them.**
+
+
+## Owner-designed spaces — approved 5 December 2026
+
+Army owners choose and customise the modules and shared page layout. Members do not maintain individual movable layouts; they can expand, collapse and use a clean reading view without changing the owner’s design. Creative freedom belongs primarily to the Army, and building a different space starts with creating another Army. See [the owner-layout prototype contract](docs/ARMY_OWNER_LAYOUTS.md). Personal profiles retain Stan Army typography and brand rules. Custom CSS remains a separately proposed advanced feature, not part of this layout change.
